@@ -89,6 +89,16 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[HaloBinarySensorEntityDescription, ...] = (
         value_fn=lambda data: data.pump_is_operating,
     ),
     HaloBinarySensorEntityDescription(
+        key="pump_2_operating",
+        name="Pump 2 Operating",
+        icon="mdi:pump",
+        device_class=BinarySensorDeviceClass.RUNNING,
+        value_fn=lambda data: bool(
+            (getattr(data, "raw_payloads", None) or {}).get(0x00C9, b"")[15:16]
+            and ((getattr(data, "raw_payloads", None) or {}).get(0x00C9, b"")[15] & 0x10)
+        ),
+    ),
+    HaloBinarySensorEntityDescription(
         key="cell_operating",
         name="Cell Operating",
         icon="mdi:fuel-cell",

@@ -4,16 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import struct
 
 from homeassistant.components.sensor import (
-    EntityCategory,
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfElectricCurrent, UnitOfTemperature, UnitOfVolume
+from homeassistant.const import EntityCategory, UnitOfElectricCurrent, UnitOfTemperature, UnitOfVolume
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -30,6 +30,20 @@ class HaloSensorEntityDescription(SensorEntityDescription):
 
     value_fn: Callable[[ChlorinatorLiveData], object]
     attributes_fn: Callable[[ChlorinatorLiveData], dict[str, object]] | None = None
+
+
+def _real_water_temperature_c(data: ChlorinatorLiveData) -> float | None:
+    """Extract live water temperature from cmd 0x0009 before falling back to 0x044E/0x0259."""
+    raw = (getattr(data, "raw_payloads", None) or {}).get(0x0009)
+    if raw and len(raw) >= 19:
+        vals = struct.unpack_from("<BBHHHHBHHB", raw[3:])
+        # vals[3] = water_temp_c (*10), vals[4] = chloro_water_temp_c (*10)
+        for raw_tenths in (vals[3], vals[4]):
+            if 50 <= raw_tenths <= 500:
+                return round(raw_tenths / 10.0, 1)
+    if data.heater_water_temp_c is not None and 5.0 <= data.heater_water_temp_c <= 50.0:
+        return data.heater_water_temp_c
+    return data.water_temperature_c
 
 
 def _active_timer_count(data: ChlorinatorLiveData) -> int | None:
@@ -178,7 +192,7 @@ SENSOR_DESCRIPTIONS: tuple[HaloSensorEntityDescription, ...] = (
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: data.water_temperature_c,
+        value_fn=_real_water_temperature_c,
     ),
     HaloSensorEntityDescription(
         key="water_temperature_precise",
@@ -378,7 +392,7 @@ SENSOR_DESCRIPTIONS: tuple[HaloSensorEntityDescription, ...] = (
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: data.heater_water_temp_c,
+        value_fn=_real_water_temperature_c,
     ),
     HaloSensorEntityDescription(
         key="heater_error",
@@ -406,7 +420,7 @@ SENSOR_DESCRIPTIONS: tuple[HaloSensorEntityDescription, ...] = (
         device_class=SensorDeviceClass.ENUM,
         options=["Winter", "Summer"],
         entity_category=EntityCategory.DIAGNOSTIC,
-        entity_registry_enabled_default=False,
+        entity_registry_enabled_default=True,
         value_fn=lambda data: data.timer_season,
     ),
     HaloSensorEntityDescription(
@@ -442,7 +456,7 @@ SENSOR_DESCRIPTIONS: tuple[HaloSensorEntityDescription, ...] = (
         icon="mdi:timer-play-outline",
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
-        entity_registry_enabled_default=False,
+        entity_registry_enabled_default=True,
         value_fn=_active_timer_count,
     ),
     HaloSensorEntityDescription(
@@ -450,7 +464,7 @@ SENSOR_DESCRIPTIONS: tuple[HaloSensorEntityDescription, ...] = (
         name="Equipment Timer Summary",
         icon="mdi:timer-cog-outline",
         entity_category=EntityCategory.DIAGNOSTIC,
-        entity_registry_enabled_default=False,
+        entity_registry_enabled_default=True,
         value_fn=_timer_summary_value,
         attributes_fn=_timer_summary_attributes,
     ),

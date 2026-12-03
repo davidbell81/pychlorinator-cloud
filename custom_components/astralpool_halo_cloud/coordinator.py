@@ -47,6 +47,7 @@ class HaloCloudCoordinator(DataUpdateCoordinator[ChlorinatorLiveData]):
         )
         self._entry = entry
         self._shutdown_event = asyncio.Event()
+        self.cloud_paused: bool = False
         self._connection_task: asyncio.Task | None = None
         self._startup_task: asyncio.Task | None = None
         self._started_listener: CALLBACK_TYPE | None = None
@@ -150,10 +151,23 @@ class HaloCloudCoordinator(DataUpdateCoordinator[ChlorinatorLiveData]):
     async def _connection_manager(self) -> None:
         """Maintain a persistent connection and reconnect with backoff."""
         backoff = _EXPECTED_RECONNECT_BACKOFF_START
+        poll_ticks = 0
 
         while not self._shutdown_event.is_set():
+            if self.cloud_paused:
+                await self._wait_for_retry(5)
+                continue
             if self.client.data.connected:
                 await self._wait_for_retry(5)
+                poll_ticks += 1
+                if poll_ticks >= 6 and self.client.data.connected and not self.cloud_paused:
+                    poll_ticks = 0
+                    for cid in (0x00C9, 0x012C):
+                        try:
+                            await self.client.request_data(cid)
+                            await asyncio.sleep(0.2)
+                        except Exception:
+                            _LOGGER.debug("Periodic refresh for 0x%04x failed", cid, exc_info=True)
                 continue
 
             async with self._connect_lock:
@@ -165,6 +179,12 @@ class HaloCloudCoordinator(DataUpdateCoordinator[ChlorinatorLiveData]):
                     self._last_connection_issue = None
                     backoff = _EXPECTED_RECONNECT_BACKOFF_START
                     _LOGGER.info("Chlorinator cloud connected")
+                    for cid in (0x012C, 0x00C9, 0x0190, 0x0191, 0x0192, 0x0193):
+                        try:
+                            await self.client.request_data(cid)
+                            await asyncio.sleep(0.25)
+                        except Exception:
+                            _LOGGER.debug("Initial refresh for 0x%04x failed", cid, exc_info=True)
                 except asyncio.CancelledError:
                     raise
                 except (SignallingBusyError, SignallingUnavailableError) as err:
@@ -207,6 +227,28 @@ class HaloCloudCoordinator(DataUpdateCoordinator[ChlorinatorLiveData]):
         """Ensure the persistent connection manager is running."""
         await self._ensure_connection_task()
         return self.client.data
+
+    async def async_pause_cloud(self) -> None:
+        """Pause the cloud WebSocket so the Halo mobile app can connect."""
+        self.cloud_paused = True
+        if self._connection_task is not None:
+            self._connection_task.cancel()
+            try:
+                await self._connection_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._connection_task = None
+        try:
+            await self.client.disconnect()
+        except Exception:
+            _LOGGER.exception("Error disconnecting cloud client during pause")
+        self.async_set_updated_data(self.client.data)
+
+    async def async_resume_cloud(self) -> None:
+        """Resume the cloud WebSocket connection."""
+        self.cloud_paused = False
+        await self._ensure_connection_task()
+        self.async_set_updated_data(self.client.data)
 
     async def async_shutdown(self) -> None:
         """Disconnect the WebSocket client and stop reconnect attempts."""
